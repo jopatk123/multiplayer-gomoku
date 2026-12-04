@@ -31,6 +31,7 @@ import {
   asTurnSeconds,
   parsePlayerName,
   sanitizePlayerNameInput,
+  SESSION_REPLACED_MESSAGE,
   type ClientMessage,
   type SeatPresence,
 } from "./protocol.ts";
@@ -252,6 +253,13 @@ function ensureOnline(
       render();
     },
     (message) => {
+      if (message === SESSION_REPLACED_MESSAGE && mode.kind === "online") {
+        const roomId = mode.roomId;
+        closeNameEditor();
+        mode = { ...emptyOnline(message), roomId };
+        render();
+        return;
+      }
       if (nameEditor?.submitted) {
         nameEditor.submitted = undefined;
         nameEditor.error = message;

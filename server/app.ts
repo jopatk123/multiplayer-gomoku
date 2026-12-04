@@ -20,6 +20,7 @@ import {
 } from "../src/engine/index.ts";
 import {
   EXPIRED_SESSION_MESSAGE,
+  SESSION_REPLACED_CLOSE_CODE,
   parseClientMessage,
   type SeatPresence,
   type ServerMessage,
@@ -268,7 +269,7 @@ export function createGomokuServer(overrides: Partial<GomokuConfig> = {}): Gomok
         if (seat.ws && seat.ws !== ws) {
           const old = sockets.get(seat.ws);
           if (old) old.replaced = true;
-          seat.ws.close();
+          seat.ws.close(SESSION_REPLACED_CLOSE_CODE);
         }
         bindSocket(ws, data, room, seat);
         syncRoom(room);

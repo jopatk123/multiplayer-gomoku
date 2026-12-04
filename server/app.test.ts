@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
 import { connectRoom, type OnlineStatePayload } from "../src/net/client.ts";
 import { createGomokuServer, type GomokuServer } from "./app.ts";
-import type { ServerMessage } from "../src/protocol.ts";
+import { SESSION_REPLACED_MESSAGE, type ServerMessage } from "../src/protocol.ts";
 
 const keepOrder = () => 0.999999;
 
@@ -151,6 +151,36 @@ describe("联机服务", () => {
       session.close();
       a.close();
       b.close();
+    }
+  });
+
+  it("同一座位在新页面恢复后，旧页面停止自动重连", async () => {
+    const started = await listenServer();
+    server = started.server;
+    const states: OnlineStatePayload[] = [];
+    const errors: string[] = [];
+    const oldPage = connectRoom(
+      `ws://127.0.0.1:${started.port}/ws`,
+      (state) => states.push(state),
+      (error) => errors.push(error),
+    );
+    try {
+      oldPage.send({ type: "create", capacity: 3, turnSeconds: 5 });
+      await vi.waitFor(() => expect(states).toHaveLength(1));
+      const newPage = await openWs(started.port);
+      const inbox = collect(newPage);
+      const restored = await request(newPage, inbox, {
+        type: "resume",
+        sessionToken: states[0]!.sessionToken,
+      });
+      expect(restored).toMatchObject({ type: "state", playerId: states[0]!.playerId });
+      await vi.waitFor(() => expect(errors).toEqual([SESSION_REPLACED_MESSAGE]));
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(states).toHaveLength(1);
+      expect(newPage.readyState).toBe(WebSocket.OPEN);
+      expect(server.connectionCount()).toBe(1);
+    } finally {
+      oldPage.close();
     }
   });
 

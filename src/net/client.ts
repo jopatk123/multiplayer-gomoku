@@ -1,4 +1,10 @@
-import { EXPIRED_SESSION_MESSAGE, type ClientMessage, type ServerMessage } from "../protocol.ts";
+import {
+  EXPIRED_SESSION_MESSAGE,
+  SESSION_REPLACED_CLOSE_CODE,
+  SESSION_REPLACED_MESSAGE,
+  type ClientMessage,
+  type ServerMessage,
+} from "../protocol.ts";
 import type { MatchState } from "../engine/types.ts";
 import type { SeatPresence } from "../protocol.ts";
 
@@ -94,11 +100,17 @@ export function connectRoom(
       if (ws === socket && !opened) onError("无法连接联机服务");
     });
 
-    socket.addEventListener("close", () => {
+    socket.addEventListener("close", (event) => {
       if (ws !== socket) return;
       opened = false;
       ws = null;
       if (closedByClient) return;
+      if (event.code === SESSION_REPLACED_CLOSE_CODE) {
+        closedByClient = true;
+        queue.length = 0;
+        onError(SESSION_REPLACED_MESSAGE);
+        return;
+      }
       if (!sessionToken && queue.length === 0) {
         onError("连接已断开");
         return;
@@ -127,6 +139,7 @@ export function connectRoom(
       ws = null;
     },
     send(msg) {
+      if (closedByClient) return;
       const raw = JSON.stringify(msg);
       if (ws && ws.readyState === WebSocket.OPEN) ws.send(raw);
       else queue.push(msg);
