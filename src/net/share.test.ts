@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { roomIdFromHash, roomShareUrl } from "./share.ts";
+import {
+  isEmbeddedHost,
+  roomIdFromHash,
+  roomIdFromHref,
+  roomIdFromSearch,
+  roomShareUrl,
+} from "./share.ts";
 
 describe("房间分享链接", () => {
   it("从 hash 解析房间号", () => {
@@ -9,14 +15,40 @@ describe("房间分享链接", () => {
     expect(roomIdFromHash("#/")).toBeNull();
   });
 
-  it("用当前页面地址生成 hash 进房链接，不改成联机主机", () => {
-    const local = roomShareUrl("d5ltck", "http://127.0.0.1:5173/#/");
-    expect(local).toBe("http://127.0.0.1:5173/#/r/D5LTCK");
+  it("从 query 解析房间号，兼容微信等丢掉 hash 的分享", () => {
+    expect(roomIdFromSearch("?r=Ab12Cd")).toBe("AB12CD");
+    expect(roomIdFromSearch("r=xyz&from_spmid=toy")).toBe("XYZ");
+    expect(roomIdFromSearch("?room=d5ltck")).toBe("D5LTCK");
+    expect(roomIdFromSearch("?from_spmid=toy.toy-detail..0")).toBeNull();
+    expect(roomIdFromSearch("")).toBeNull();
+  });
 
-    const toy = roomShareUrl(
-      "room01",
-      "https://www.bilibili.com/toy/gomoku/index.html",
+  it("优先读 query，hash 作为兜底", () => {
+    expect(roomIdFromHref("http://127.0.0.1:5173/?r=abc234#/")).toBe("ABC234");
+    expect(roomIdFromHref("http://127.0.0.1:5173/#/r/abc234")).toBe("ABC234");
+    expect(roomIdFromHref("https://gomoku.jopatk.top/?r=abc234#/r/abc234")).toBe("ABC234");
+    expect(roomIdFromHref("https://gomoku.jopatk.top/")).toBeNull();
+  });
+
+  it("识别 Toy 外壳与内容 iframe 宿主", () => {
+    expect(isEmbeddedHost("www.bilibili.com")).toBe(true);
+    expect(isEmbeddedHost("www.bilibilitoy.com")).toBe(true);
+    expect(isEmbeddedHost("s1.hdslb.com")).toBe(true);
+    expect(isEmbeddedHost("gomoku.jopatk.top")).toBe(false);
+    expect(isEmbeddedHost("127.0.0.1")).toBe(false);
+  });
+
+  it("本地用当前页生成带 query 和 hash 的进房链接", () => {
+    const local = roomShareUrl("d5ltck", "http://127.0.0.1:5173/#/");
+    expect(local).toBe("http://127.0.0.1:5173/?r=D5LTCK#/r/D5LTCK");
+  });
+
+  it("Toy 内不复制 iframe 地址，改成站点正式地址，避免外壳丢掉房间号", () => {
+    expect(roomShareUrl("room01", "https://www.bilibili.com/toy/gomoku/index.html")).toBe(
+      "https://gomoku.jopatk.top/?r=ROOM01#/r/ROOM01",
     );
-    expect(toy).toBe("https://www.bilibili.com/toy/gomoku/index.html#/r/ROOM01");
+    expect(
+      roomShareUrl("abc234", "https://www.bilibilitoy.com/bfs/static/toy/gomoku/index.html?from_spmid=x#/"),
+    ).toBe("https://gomoku.jopatk.top/?r=ABC234#/r/ABC234");
   });
 });

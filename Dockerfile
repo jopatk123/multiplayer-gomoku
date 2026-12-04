@@ -9,7 +9,9 @@ FROM deps AS build
 WORKDIR /app
 COPY . .
 ARG VITE_WS_URL=wss://gomoku.jopatk.top/ws
+ARG VITE_PUBLIC_URL=https://gomoku.jopatk.top
 ENV VITE_WS_URL=$VITE_WS_URL
+ENV VITE_PUBLIC_URL=$VITE_PUBLIC_URL
 RUN npm run build
 
 FROM node:22-alpine AS production

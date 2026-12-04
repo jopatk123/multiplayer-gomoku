@@ -13,7 +13,13 @@ import {
 } from "./engine/index.ts";
 import { connectRoom, type OnlineSession } from "./net/client.ts";
 import { clearSeatSession, readSeatSession, writeSeatSession } from "./net/session.ts";
-import { copyText, roomIdFromHash, roomShareUrl } from "./net/share.ts";
+import {
+  copyText,
+  roomIdFromHash,
+  roomIdFromParentFrame,
+  roomIdFromSearch,
+  roomShareUrl,
+} from "./net/share.ts";
 import { resolveWsUrl } from "./net/wsUrl.ts";
 import type { SeatPresence } from "./protocol.ts";
 import { drawBoard, intersectionFromEvent } from "./ui/board.ts";
@@ -45,7 +51,24 @@ function setHash(hash: string): void {
   if (location.hash !== hash) location.hash = hash;
 }
 
+function writeRoomQuery(roomId: string | null): void {
+  const url = new URL(location.href);
+  const current = url.searchParams.get("r");
+  if (roomId) {
+    const id = roomId.toUpperCase();
+    if (current === id) return;
+    url.searchParams.set("r", id);
+  } else if (!url.searchParams.has("r") && !url.searchParams.has("room")) {
+    return;
+  } else {
+    url.searchParams.delete("r");
+    url.searchParams.delete("room");
+  }
+  history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+}
+
 function syncRoomHash(roomId: string): void {
+  writeRoomQuery(roomId);
   setHash(`#/r/${roomId}`);
 }
 
@@ -65,6 +88,7 @@ function goHome(): void {
   session = null;
   clearSeatSession(storage());
   mode = { kind: "home" };
+  writeRoomQuery(null);
   setHash("#/");
   render();
 }
@@ -364,6 +388,7 @@ function render(): void {
         session?.close();
         session = null;
         mode = { kind: "home" };
+        writeRoomQuery(null);
         setHash("#/");
         render();
       }
@@ -392,6 +417,10 @@ function render(): void {
       });
     }
   }
+}
+
+function incomingRoomId(): string | null {
+  return roomIdFromSearch(location.search) ?? roomIdFromHash(location.hash) ?? roomIdFromParentFrame();
 }
 
 function applyHash(): void {
@@ -446,7 +475,10 @@ function remainingClock(match: MatchState): number {
 window.addEventListener("hashchange", applyHash);
 setInterval(pulse, 100);
 
-if (roomIdFromHash(location.hash) || /\/hotseat\/(3|5)$/.test(location.hash.replace(/^#/, ""))) {
+const bootRoomId = incomingRoomId();
+if (bootRoomId) {
+  joinOnline(bootRoomId);
+} else if (/\/hotseat\/(3|5)$/.test(location.hash.replace(/^#/, ""))) {
   applyHash();
 } else {
   render();
