@@ -10,6 +10,7 @@ import {
   placeStone,
   quitMatch,
   remainingMs,
+  renamePlayer,
   setReady,
   startMatch,
   tick,
@@ -30,7 +31,10 @@ type Seat = {
   sessionToken: string;
   ws: WebSocket | null;
   disconnectedAt: number | null;
+  lastRenameAt: number | null;
 };
+
+const RENAME_COOLDOWN_MS = 1000;
 
 type Room = {
   id: string;
@@ -216,12 +220,19 @@ export function createGomokuServer(overrides: Partial<GomokuConfig> = {}): Gomok
         while (rooms.has(id)) id = roomCode();
         const playerId = randomUUID();
         const token = sessionToken();
-        const match = addPlayer(createLobby(msg.capacity), makeSeatPlayer(0, playerId));
-        const seat: Seat = { playerId, sessionToken: token, ws, disconnectedAt: null };
+        const match = addPlayer(
+          createLobby(msg.capacity, msg.turnSeconds * 1000),
+          makeSeatPlayer(0, playerId, msg.name),
+        );
+        const seat: Seat = { playerId, sessionToken: token, ws, disconnectedAt: null, lastRenameAt: null };
         const room: Room = { id, match, seats: new Map([[playerId, seat]]), lastActiveAt: config.now() };
         rooms.set(id, room);
         bindSocket(ws, data, room, seat);
-        config.log("room_create", { roomId: id, capacity: msg.capacity });
+        config.log("room_create", {
+          roomId: id,
+          capacity: msg.capacity,
+          turnSeconds: msg.turnSeconds,
+        });
         syncRoom(room);
         return;
       }
@@ -233,8 +244,8 @@ export function createGomokuServer(overrides: Partial<GomokuConfig> = {}): Gomok
         const playerId = randomUUID();
         const token = sessionToken();
         const seatIndex = room.match.players.length;
-        room.match = addPlayer(room.match, makeSeatPlayer(seatIndex, playerId));
-        const seat: Seat = { playerId, sessionToken: token, ws, disconnectedAt: null };
+        room.match = addPlayer(room.match, makeSeatPlayer(seatIndex, playerId, msg.name));
+        const seat: Seat = { playerId, sessionToken: token, ws, disconnectedAt: null, lastRenameAt: null };
         bindSocket(ws, data, room, seat);
         syncRoom(room);
         return;
@@ -272,6 +283,21 @@ export function createGomokuServer(overrides: Partial<GomokuConfig> = {}): Gomok
 
       if (msg.type === "place") {
         room.match = placeStone(room.match, data.playerId, msg.x, msg.y, config.now());
+        syncRoom(room);
+        return;
+      }
+
+      if (msg.type === "rename") {
+        const now = config.now();
+        if (seat.lastRenameAt != null && now - seat.lastRenameAt < RENAME_COOLDOWN_MS) {
+          throw new Error("改名过于频繁");
+        }
+        const current = room.match.players.find((p) => p.id === data.playerId);
+        if (!current) throw new Error("玩家不在本局中");
+        if (current.name !== msg.name) {
+          room.match = renamePlayer(room.match, data.playerId, msg.name);
+          seat.lastRenameAt = now;
+        }
         syncRoom(room);
         return;
       }

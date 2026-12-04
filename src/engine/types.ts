@@ -1,5 +1,8 @@
 export const BOARD_SIZE = 19;
-export const TURN_MS = 5000;
+export const MIN_TURN_SECONDS = 1;
+export const MAX_TURN_SECONDS = 60;
+export const DEFAULT_TURN_SECONDS = 5;
+export const TURN_MS = DEFAULT_TURN_SECONDS * 1000;
 export const EMPTY = 0;
 export const BLACK = 1;
 export const WHITE = 2;

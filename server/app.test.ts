@@ -97,6 +97,22 @@ describe("联机服务", () => {
     ok.close();
   });
 
+  it("建房可指定每手限时，缺省 5 秒", async () => {
+    const started = await listenServer();
+    server = started.server;
+    const a = await openWs(started.port);
+    const aInbox = collect(a);
+    const custom = await request(a, aInbox, { type: "create", capacity: 3, turnSeconds: 12 });
+    expect(custom.type).toBe("state");
+    if (custom.type === "state") expect(custom.match.turnDurationMs).toBe(12_000);
+
+    const b = await openWs(started.port);
+    const bInbox = collect(b);
+    const err = await request(b, bInbox, { type: "create", capacity: 3, turnSeconds: 0 }, (m) => m.type === "error");
+    expect(err.type).toBe("error");
+    if (err.type === "error") expect(err.message).toMatch(/每手限时/);
+  });
+
   it("校验消息并把座位绑到连接，不接受客户端冒充他人落子", async () => {
     const started = await listenServer();
     server = started.server;
@@ -105,6 +121,7 @@ describe("联机服务", () => {
     const created = await request(a, aInbox, { type: "create", capacity: 3 });
     expect(created.type).toBe("state");
     if (created.type !== "state") return;
+    expect(created.match.turnDurationMs).toBe(5000);
     const b = await openWs(started.port);
     const bInbox = collect(b);
     const joinedB = await request(b, bInbox, { type: "join", roomId: created.roomId });
@@ -311,5 +328,56 @@ describe("联机服务", () => {
     const err = await request(a, aInbox, { type: "resume", sessionToken: "ab".repeat(32) });
     expect(err.type).toBe("error");
     a.close();
+  });
+
+  it("进房可带名，房间内改名会同步且受限", async () => {
+    let now = 1_000_000;
+    const started = await listenServer({ now: () => now });
+    server = started.server;
+    const a = await openWs(started.port);
+    const aInbox = collect(a);
+    const created = await request(a, aInbox, { type: "create", capacity: 3, name: "棋圣" });
+    expect(created.type).toBe("state");
+    if (created.type !== "state") return;
+    expect(created.match.players[0]?.name).toBe("棋圣");
+
+    const b = await openWs(started.port);
+    const bInbox = collect(b);
+    const joined = await request(b, bInbox, { type: "join", roomId: created.roomId, name: "Ace" });
+    expect(joined.type).toBe("state");
+    if (joined.type !== "state") return;
+    expect(joined.match.players.map((p) => p.name)).toEqual(["棋圣", "Ace"]);
+
+    const renamed = await request(
+      a,
+      aInbox,
+      { type: "rename", name: "青锋" },
+      (m) => m.type === "state" && m.match.players[0]?.name === "青锋",
+    );
+    expect(renamed.type).toBe("state");
+    const seen = await bInbox.next((m) => m.type === "state" && m.match.players[0]?.name === "青锋");
+    expect(seen.type).toBe("state");
+    if (seen.type === "state") {
+      expect(seen.match.players[0]?.seatColor).toBe("#1f9aa3");
+    }
+
+    const invalid = await request(a, aInbox, { type: "rename", name: "<img>" }, (m) => m.type === "error");
+    expect(invalid.type).toBe("error");
+
+    now += 200;
+    const rushed = await request(a, aInbox, { type: "rename", name: "再改" }, (m) => m.type === "error");
+    expect(rushed.type).toBe("error");
+    if (rushed.type === "error") expect(rushed.message).toMatch(/过于频繁/);
+
+    now += 1000;
+    const again = await request(
+      a,
+      aInbox,
+      { type: "rename", name: "再改" },
+      (m) => m.type === "state" && m.match.players[0]?.name === "再改",
+    );
+    expect(again.type).toBe("state");
+    a.close();
+    b.close();
   });
 });

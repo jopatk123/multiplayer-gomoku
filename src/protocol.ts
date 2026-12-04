@@ -1,16 +1,28 @@
-import { BOARD_SIZE, type Capacity, type MatchState } from "./engine/types.ts";
+import {
+  BOARD_SIZE,
+  DEFAULT_TURN_SECONDS,
+  MAX_TURN_SECONDS,
+  MIN_TURN_SECONDS,
+  type Capacity,
+  type MatchState,
+} from "./engine/types.ts";
 
 export const ROOM_ID_RE = /^[A-HJ-NP-Z2-9]{6}$/;
 export const SESSION_TOKEN_RE = /^[a-f0-9]{64}$/;
 export const MAX_CLIENT_MESSAGE_BYTES = 4096;
+export const MAX_PLAYER_NAME_LENGTH = 8;
+export const PLAYER_NAME_CHAR_RE = /[\u4e00-\u9fffA-Za-z0-9]/;
+export const PLAYER_NAME_RE = /^[\u4e00-\u9fffA-Za-z0-9]{1,8}$/;
+export const PLAYER_NAME_RULE = "名称须为 1～8 个中文、字母或数字";
 
 export type ClientMessage =
-  | { type: "create"; capacity: Capacity }
-  | { type: "join"; roomId: string }
+  | { type: "create"; capacity: Capacity; turnSeconds: number; name?: string }
+  | { type: "join"; roomId: string; name?: string }
   | { type: "resume"; sessionToken: string }
   | { type: "start" }
   | { type: "place"; x: number; y: number }
   | { type: "ready"; ready: boolean }
+  | { type: "rename"; name: string }
   | { type: "quit" };
 
 export type SeatPresence = {
@@ -48,6 +60,36 @@ function asInt(value: unknown, label: string): number {
   return value;
 }
 
+export function asTurnSeconds(value: unknown): number {
+  const seconds = value === undefined ? DEFAULT_TURN_SECONDS : asInt(value, "每手限时");
+  if (seconds < MIN_TURN_SECONDS || seconds > MAX_TURN_SECONDS) {
+    throw new Error(`每手限时须为 ${MIN_TURN_SECONDS}–${MAX_TURN_SECONDS} 秒`);
+  }
+  return seconds;
+}
+
+export function sanitizePlayerNameInput(raw: string): string {
+  let out = "";
+  for (const ch of raw) {
+    if (PLAYER_NAME_CHAR_RE.test(ch) && out.length < MAX_PLAYER_NAME_LENGTH) out += ch;
+  }
+  return out;
+}
+
+export function parsePlayerName(value: unknown): string {
+  if (typeof value !== "string") throw new Error("名称无效");
+  const name = value.trim();
+  if (!PLAYER_NAME_RE.test(name)) throw new Error(PLAYER_NAME_RULE);
+  return name;
+}
+
+function optionalPlayerName(value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string") throw new Error("名称无效");
+  if (value.trim() === "") return undefined;
+  return parsePlayerName(value);
+}
+
 export function parseClientMessage(raw: string, maxBytes = MAX_CLIENT_MESSAGE_BYTES): ClientMessage {
   if (typeof raw !== "string") {
     throw new Error("无效消息");
@@ -66,13 +108,21 @@ export function parseClientMessage(raw: string, maxBytes = MAX_CLIENT_MESSAGE_BY
   }
 
   switch (parsed.type) {
-    case "create":
-      return { type: "create", capacity: asCapacity(parsed.capacity) };
+    case "create": {
+      const name = optionalPlayerName(parsed.name);
+      return {
+        type: "create",
+        capacity: asCapacity(parsed.capacity),
+        turnSeconds: asTurnSeconds(parsed.turnSeconds),
+        ...(name ? { name } : {}),
+      };
+    }
     case "join": {
       if (typeof parsed.roomId !== "string") throw new Error("房间号无效");
       const roomId = parsed.roomId.trim().toUpperCase();
       if (!ROOM_ID_RE.test(roomId)) throw new Error("房间号无效");
-      return { type: "join", roomId };
+      const name = optionalPlayerName(parsed.name);
+      return name ? { type: "join", roomId, name } : { type: "join", roomId };
     }
     case "resume": {
       if (typeof parsed.sessionToken !== "string" || !SESSION_TOKEN_RE.test(parsed.sessionToken)) {
@@ -94,6 +144,8 @@ export function parseClientMessage(raw: string, maxBytes = MAX_CLIENT_MESSAGE_BY
       if (typeof parsed.ready !== "boolean") throw new Error("准备状态无效");
       return { type: "ready", ready: parsed.ready };
     }
+    case "rename":
+      return { type: "rename", name: parsePlayerName(parsed.name) };
     case "quit":
       return { type: "quit" };
     default:

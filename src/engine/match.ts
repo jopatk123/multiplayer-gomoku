@@ -2,6 +2,8 @@ import {
   BLACK,
   BOARD_SIZE,
   EMPTY,
+  MAX_TURN_SECONDS,
+  MIN_TURN_SECONDS,
   SEAT_PALETTE,
   TURN_MS,
   WHITE,
@@ -12,6 +14,22 @@ import {
   type Rng,
   type StoneColor,
 } from "./types.ts";
+
+export function normalizeTurnDurationMs(ms: number = TURN_MS): number {
+  if (
+    !Number.isInteger(ms) ||
+    ms < MIN_TURN_SECONDS * 1000 ||
+    ms > MAX_TURN_SECONDS * 1000 ||
+    ms % 1000 !== 0
+  ) {
+    throw new Error(`每手限时须为 ${MIN_TURN_SECONDS}–${MAX_TURN_SECONDS} 秒`);
+  }
+  return ms;
+}
+
+export function turnSecondsOf(state: Pick<MatchState, "turnDurationMs">): number {
+  return Math.round(state.turnDurationMs / 1000);
+}
 
 export function emptyBoard(): Cell[][] {
   return Array.from({ length: BOARD_SIZE }, () =>
@@ -35,7 +53,7 @@ export function timeoutThreshold(playerCount: number): number {
   return playerCount * 3;
 }
 
-export function createLobby(capacity: Capacity): MatchState {
+export function createLobby(capacity: Capacity, turnDurationMs: number = TURN_MS): MatchState {
   if (capacity !== 3 && capacity !== 5) {
     throw new Error("仅支持 3 人或 5 人局");
   }
@@ -47,7 +65,7 @@ export function createLobby(capacity: Capacity): MatchState {
     currentPlayerId: null,
     pendingColor: BLACK,
     turnStartedAt: 0,
-    turnDurationMs: TURN_MS,
+    turnDurationMs: normalizeTurnDurationMs(turnDurationMs),
     consecutiveTimeouts: 0,
     status: "lobby",
     endReason: null,
@@ -90,12 +108,21 @@ export function removeLobbyPlayer(state: MatchState, playerId: string): MatchSta
   return next;
 }
 
-export function makeSeatPlayer(index: number, id: string): Player {
+export function makeSeatPlayer(index: number, id: string, name?: string): Player {
   const seat = SEAT_PALETTE[index];
   if (!seat) {
     throw new Error("座位不足");
   }
-  return { id, name: seat.name, seatColor: seat.seatColor };
+  return { id, name: name ?? seat.name, seatColor: seat.seatColor };
+}
+
+export function renamePlayer(state: MatchState, playerId: string, name: string): MatchState {
+  if (!name) throw new Error("名称无效");
+  const next = cloneMatch(state);
+  const player = next.players.find((p) => p.id === playerId);
+  if (!player) throw new Error("玩家不在本局中");
+  player.name = name;
+  return next;
 }
 
 export function shuffleIds(ids: string[], rng: Rng): string[] {
@@ -367,7 +394,7 @@ export function tryStartRematch(state: MatchState, now: number, rng: Rng): Match
   if (state.players.some((p) => !state.readyIds.includes(p.id))) {
     throw new Error("需全员准备后再开一局");
   }
-  const lobby = createLobby(state.capacity);
+  const lobby = createLobby(state.capacity, state.turnDurationMs);
   lobby.players = state.players.map((p) => ({ ...p }));
   return startMatch(lobby, now, rng);
 }

@@ -5,9 +5,11 @@ import {
   isFinished,
   playerById,
   remainingMs,
+  turnSecondsOf,
   type MatchState,
 } from "../engine/index.ts";
 import type { SeatPresence } from "../protocol.ts";
+import { escapeHtml } from "./escape.ts";
 
 const STATUS_TEXT: Record<MatchState["status"], string> = {
   lobby: "等待开始",
@@ -26,11 +28,18 @@ export function renderHud(
     roomId?: string | null;
     shareUrl?: string | null;
     presence?: SeatPresence[];
+    renamingId?: string | null;
+    nameDraft?: string;
     onCopyLink?: () => void;
     onQuit?: (playerId: string) => void;
     onStart?: () => void;
     onReady?: (ready: boolean) => void;
     onHome?: () => void;
+    canRename?: (playerId: string) => boolean;
+    onEditName?: (playerId: string) => void;
+    onNameInput?: (value: string) => void;
+    onSubmitName?: (playerId: string, name: string) => void;
+    onCancelName?: () => void;
   },
 ): void {
   const current = playerById(state, state.currentPlayerId);
@@ -54,7 +63,7 @@ export function renderHud(
     <section class="card turn-card ${playing ? "is-playing" : ""}">
       <div class="card-head">
         <span class="badge badge-${state.status}">${STATUS_TEXT[state.status]}</span>
-        <span class="muted small">${state.players.length} / ${state.capacity} 人</span>
+        <span class="muted small">${state.players.length} / ${state.capacity} 人 · 每手 ${turnSecondsOf(state)} 秒</span>
       </div>
       <div class="turn-body">
         <div class="ring" style="--p:${playing ? progress : 0};--c:${current?.seatColor ?? "#8a8070"}">
@@ -66,7 +75,7 @@ export function renderHud(
         <div class="turn-meta">
           <div class="muted small">当前行动</div>
           <div class="turn-name">
-            ${current ? `<span class="dot" style="--c:${current.seatColor}"></span>${current.name}` : "—"}
+            ${current ? `<span class="dot" style="--c:${current.seatColor}"></span>${escapeHtml(current.name)}` : "—"}
             ${current && options.youId === current.id ? `<span class="tag">你</span>` : ""}
           </div>
           <div class="turn-stone">
@@ -77,7 +86,7 @@ export function renderHud(
       </div>
       ${
         finished
-          ? `<div class="end">${endReasonText(state)}${
+          ? `<div class="end">${escapeHtml(endReasonText(state))}${
               state.players.length === state.capacity
                 ? `<div class="muted small rematch-hint">全员准备后将重新随机行动顺序并开一局。</div>`
                 : `<div class="muted small rematch-hint">需再凑满 ${state.capacity} 人，全员准备后才能再开一局。</div>`
@@ -91,12 +100,12 @@ export function renderHud(
         ? `<section class="card">
             <div class="card-head">
               <span class="card-title">房间</span>
-              <span class="room-code">${options.roomId}</span>
+              <span class="room-code">${escapeHtml(options.roomId)}</span>
             </div>
             ${
               options.shareUrl
                 ? `<div class="share">
-                    <input class="share-url" readonly value="${options.shareUrl.replaceAll('"', "&quot;")}" />
+                    <input class="share-url" readonly value="${escapeHtml(options.shareUrl)}" />
                     <button type="button" class="btn btn-ghost" data-act="copy">复制链接</button>
                   </div>`
                 : ""
@@ -119,12 +128,24 @@ export function renderHud(
             const online = presenceById.get(p.id)?.online ?? true;
             const reconnecting = Boolean(presenceById.get(p.id) && !online);
             const isReady = state.readyIds.includes(p.id);
+            const isYou = options.youId === p.id;
+            const canRename = options.canRename?.(p.id) ?? false;
+            const isRenaming = options.renamingId === p.id;
+            const draft = options.nameDraft ?? p.name;
             return `
-          <li class="seat ${isCurrent ? "current" : ""} ${isQuit ? "quit" : ""} ${reconnecting ? "reconnecting" : ""}" style="--c:${p.seatColor}">
-            <span class="seat-avatar">${p.name.slice(0, 1)}</span>
-            <span class="seat-name">${p.name}</span>
+          <li class="seat ${isCurrent ? "current" : ""} ${isYou ? "mine" : ""} ${isQuit ? "quit" : ""} ${reconnecting ? "reconnecting" : ""}" style="--c:${p.seatColor}">
+            <span class="seat-avatar">${escapeHtml(p.name.slice(0, 1) || "?")}</span>
+            <span class="seat-name-wrap">
+              ${
+                isRenaming
+                  ? `<input class="seat-name-input" data-name-input maxlength="8" value="${escapeHtml(draft)}" autocomplete="off" spellcheck="false" />
+                     <button type="button" class="btn btn-ghost btn-sm" data-act="name-save">确定</button>`
+                  : `<span class="seat-name">${escapeHtml(p.name)}</span>
+                     ${canRename ? `<button type="button" class="btn btn-ghost btn-sm seat-rename" data-act="name-edit" data-pid="${escapeHtml(p.id)}">改名</button>` : ""}`
+              }
+            </span>
             <span class="seat-tags">
-              ${options.youId === p.id ? `<span class="tag">你</span>` : ""}
+              ${isYou ? `<span class="tag">你</span>` : ""}
               ${isWinner ? `<span class="tag tag-win">胜</span>` : ""}
               ${isQuit ? `<span class="tag tag-quit">退出</span>` : ""}
               ${isCurrent ? `<span class="tag tag-turn">行动中</span>` : ""}
@@ -167,4 +188,26 @@ export function renderHud(
     if (id) options.onQuit?.(id);
   });
   root.querySelector('[data-act="home"]')?.addEventListener("click", () => options.onHome?.());
+  root.querySelectorAll('[data-act="name-edit"]').forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const id = (btn as HTMLElement).dataset.pid;
+      if (id) options.onEditName?.(id);
+    });
+  });
+  root.querySelector('[data-act="name-save"]')?.addEventListener("click", () => {
+    const live = root.querySelector<HTMLInputElement>("[data-name-input]")?.value ?? options.nameDraft ?? "";
+    if (options.renamingId) options.onSubmitName?.(options.renamingId, live);
+  });
+  const nameInput = root.querySelector<HTMLInputElement>("[data-name-input]");
+  nameInput?.addEventListener("input", () => options.onNameInput?.(nameInput.value));
+  nameInput?.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") {
+      ev.preventDefault();
+      if (options.renamingId) options.onSubmitName?.(options.renamingId, nameInput.value);
+    }
+    if (ev.key === "Escape") {
+      ev.preventDefault();
+      options.onCancelName?.();
+    }
+  });
 }

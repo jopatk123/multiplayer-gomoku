@@ -17,6 +17,7 @@ import {
   timeoutThreshold,
   tryStartRematch,
   abortForReconnectTimeout,
+  renamePlayer,
   WHITE,
   type Cell,
   type MatchState,
@@ -164,6 +165,32 @@ describe("超时不换色", () => {
     expect(s.currentPlayerId).toBe("C");
     expect(s.pendingColor).toBe(BLACK);
   });
+
+  it("可自定每手限时，tick 按该时长跳过，再开一局保留", () => {
+    expect(() => createLobby(3, 0)).toThrow(/每手限时/);
+    expect(() => createLobby(3, 1500)).toThrow(/每手限时/);
+    expect(() => createLobby(3, 61_000)).toThrow(/每手限时/);
+
+    let lobby = createLobby(3, 2000);
+    ["A", "B", "C"].forEach((id, i) => {
+      lobby = addPlayer(lobby, makeSeatPlayer(i, id));
+    });
+    let s = startMatch(lobby, 0, keepOrder);
+    expect(s.turnDurationMs).toBe(2000);
+    expect(tick(s, 1999).consecutiveTimeouts).toBe(0);
+    s = tick(s, 2000);
+    expect(s.consecutiveTimeouts).toBe(1);
+    expect(s.currentPlayerId).toBe("B");
+    expect(s.pendingColor).toBe(BLACK);
+
+    s = quitMatch(s, "C");
+    s = addPlayer(s, makeSeatPlayer(2, "D"));
+    s = setReady(s, "A", true);
+    s = setReady(s, "B", true);
+    s = setReady(s, "D", true);
+    const next = tryStartRematch(s, 100, keepOrder);
+    expect(next.turnDurationMs).toBe(2000);
+  });
 });
 
 describe("连五与长连", () => {
@@ -265,6 +292,26 @@ describe("再来一局与断线中止", () => {
     expect(next.pendingColor).toBe(BLACK);
     expect(next.consecutiveTimeouts).toBe(0);
     expect(next.readyIds).toEqual([]);
+    expect(next.turnDurationMs).toBe(5000);
+  });
+
+  it("改名只改展示名，再开一局仍保留", () => {
+    let s = start(3, ["A", "B", "C"]);
+    s = renamePlayer(s, "A", "棋圣");
+    expect(s.players[0]).toMatchObject({ id: "A", name: "棋圣", seatColor: "#1f9aa3" });
+    expect(s.currentPlayerId).toBe("A");
+    s = quitMatch(s, "C");
+    s = addPlayer(s, makeSeatPlayer(2, "D", "新人"));
+    s = setReady(s, "A", true);
+    s = setReady(s, "B", true);
+    s = setReady(s, "D", true);
+    const next = tryStartRematch(s, 100, keepOrder);
+    expect(next.players.map((p) => p.name)).toEqual(["棋圣", "赤", "新人"]);
+  });
+
+  it("不在房间内不能改名", () => {
+    const s = start(3, ["A", "B", "C"]);
+    expect(() => renamePlayer(s, "Z", "棋圣")).toThrow(/不在本局/);
   });
 
   it("对局中不能准备，重连超时中止不计胜负", () => {

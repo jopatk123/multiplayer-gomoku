@@ -2,16 +2,21 @@ import "./ui/styles.css";
 import {
   addPlayer,
   createLobby,
+  DEFAULT_TURN_SECONDS,
+  MAX_TURN_SECONDS,
+  MIN_TURN_SECONDS,
   makeSeatPlayer,
   placeStone,
   quitMatch,
   remainingMs,
+  renamePlayer,
   startMatch,
   tick,
   type Capacity,
   type MatchState,
 } from "./engine/index.ts";
 import { connectRoom, type OnlineSession } from "./net/client.ts";
+import { clearDisplayName, readDisplayName, writeDisplayName } from "./net/displayName.ts";
 import { clearSeatSession, readSeatSession, writeSeatSession } from "./net/session.ts";
 import {
   copyText,
@@ -21,8 +26,14 @@ import {
   roomShareUrl,
 } from "./net/share.ts";
 import { resolveWsUrl } from "./net/wsUrl.ts";
-import type { SeatPresence } from "./protocol.ts";
+import {
+  asTurnSeconds,
+  parsePlayerName,
+  sanitizePlayerNameInput,
+  type SeatPresence,
+} from "./protocol.ts";
 import { drawBoard, intersectionFromEvent } from "./ui/board.ts";
+import { escapeHtml } from "./ui/escape.ts";
 import { renderHud } from "./ui/hud.ts";
 
 const app = document.querySelector<HTMLDivElement>("#app");
@@ -46,6 +57,11 @@ let session: OnlineSession | null = null;
 let hover: { x: number; y: number } | null = null;
 let joinCode = "";
 let debugOpen = false;
+const TURN_SECONDS_KEY = "gomoku.turnSeconds.v1";
+const TURN_PRESETS = [3, 5, 10, 15, 30] as const;
+let turnSeconds = loadTurnSeconds();
+
+let nameEditor: { playerId: string; draft: string; wantFocus: boolean } | null = null;
 
 function setHash(hash: string): void {
   if (location.hash !== hash) location.hash = hash;
@@ -80,6 +96,92 @@ function storage(): Storage | null {
   }
 }
 
+function nameStorage(): Storage | null {
+  try {
+    return localStorage;
+  } catch {
+    return null;
+  }
+}
+
+function preferredName(): string | undefined {
+  return readDisplayName(nameStorage()) ?? undefined;
+}
+
+function rememberName(name: string): void {
+  try {
+    writeDisplayName(nameStorage(), name);
+  } catch {
+    /* ignore quota / private mode */
+  }
+}
+
+function loadTurnSeconds(): number {
+  const raw = nameStorage()?.getItem(TURN_SECONDS_KEY);
+  if (!raw) return DEFAULT_TURN_SECONDS;
+  try {
+    return asTurnSeconds(Number(raw));
+  } catch {
+    return DEFAULT_TURN_SECONDS;
+  }
+}
+
+function saveTurnSeconds(seconds: number): void {
+  turnSeconds = seconds;
+  try {
+    nameStorage()?.setItem(TURN_SECONDS_KEY, String(seconds));
+  } catch {
+    /* ignore quota / private mode */
+  }
+}
+
+function currentTurnSeconds(): number {
+  try {
+    return asTurnSeconds(turnSeconds);
+  } catch {
+    return DEFAULT_TURN_SECONDS;
+  }
+}
+
+function syncTurnSetting(rootEl: ParentNode, seconds: number): void {
+  const input = rootEl.querySelector<HTMLInputElement>("#turn-seconds");
+  if (input) input.value = String(seconds);
+  rootEl.querySelectorAll<HTMLButtonElement>("[data-turn]").forEach((btn) => {
+    btn.classList.toggle("is-on", Number(btn.dataset.turn) === seconds);
+  });
+}
+
+function bindTurnSetting(rootEl: ParentNode): void {
+  const input = rootEl.querySelector<HTMLInputElement>("#turn-seconds");
+  rootEl.querySelectorAll<HTMLButtonElement>("[data-turn]").forEach((btn) => {
+    btn.onclick = () => {
+      saveTurnSeconds(Number(btn.dataset.turn));
+      syncTurnSetting(rootEl, turnSeconds);
+    };
+  });
+  if (!input) return;
+  input.oninput = () => {
+    try {
+      saveTurnSeconds(asTurnSeconds(Number(input.value)));
+      syncTurnSetting(rootEl, turnSeconds);
+    } catch {
+      /* wait until blur */
+    }
+  };
+  input.onblur = () => {
+    try {
+      saveTurnSeconds(asTurnSeconds(Number(input.value)));
+    } catch {
+      /* keep last valid */
+    }
+    syncTurnSetting(rootEl, currentTurnSeconds());
+  };
+}
+
+function closeNameEditor(): void {
+  nameEditor = null;
+}
+
 function goHome(): void {
   if (mode.kind === "online" && (mode.playerId || mode.roomId)) {
     session?.send({ type: "quit" });
@@ -87,6 +189,7 @@ function goHome(): void {
   session?.close();
   session = null;
   clearSeatSession(storage());
+  closeNameEditor();
   mode = { kind: "home" };
   writeRoomQuery(null);
   setHash("#/");
@@ -96,11 +199,12 @@ function goHome(): void {
 function startHotseat(capacity: Capacity): void {
   session?.close();
   session = null;
-  let match = createLobby(capacity);
+  let match = createLobby(capacity, currentTurnSeconds() * 1000);
   for (let i = 0; i < capacity; i++) {
     match = addPlayer(match, makeSeatPlayer(i, `local-${i}`));
   }
   match = startMatch(match, Date.now(), Math.random);
+  closeNameEditor();
   mode = { kind: "hotseat", capacity, match };
   setHash(`#/hotseat/${capacity}`);
   render();
@@ -158,9 +262,12 @@ function ensureOnline(initialSessionToken?: string | null): void {
 
 function createOnline(capacity: Capacity): void {
   clearSeatSession(storage());
+  closeNameEditor();
   mode = emptyOnline();
   ensureOnline();
-  session?.send({ type: "create", capacity });
+  const name = preferredName();
+  const turn = currentTurnSeconds();
+  session?.send(name ? { type: "create", capacity, turnSeconds: turn, name } : { type: "create", capacity, turnSeconds: turn });
   render();
 }
 
@@ -171,10 +278,14 @@ function joinOnline(roomId: string): void {
   const stored = readSeatSession(storage());
   const resume = stored?.roomId === id ? stored.sessionToken : null;
   if (!resume) clearSeatSession(storage());
+  closeNameEditor();
   mode = { ...emptyOnline(), roomId: id };
   syncRoomHash(id);
   ensureOnline(resume);
-  if (!resume) session?.send({ type: "join", roomId: id });
+  if (!resume) {
+    const name = preferredName();
+    session?.send(name ? { type: "join", roomId: id, name } : { type: "join", roomId: id });
+  }
   render();
 }
 
@@ -208,6 +319,7 @@ function place(x: number, y: number): void {
 
 function renderHome(): string {
   const ws = resolveWsUrl();
+  const savedName = preferredName() ?? "";
   return `
     <main class="home">
       <header class="hero">
@@ -215,13 +327,31 @@ function renderHome(): string {
           <span class="stone black"></span><span class="stone white"></span><span class="stone black"></span>
         </div>
         <h1>多人五子棋</h1>
-        <p class="sub">3 人或 5 人各自竞争 · 棋子黑白轮换，不绑定玩家 · 每手限时 5 秒</p>
+        <p class="sub">3 人或 5 人各自竞争 · 棋子黑白轮换，不绑定玩家 · 每手限时可自定</p>
       </header>
+      <section class="card turn-setting">
+        <span class="turn-setting-label">每手限时</span>
+        <div class="turn-presets">
+          ${TURN_PRESETS.map(
+            (n) =>
+              `<button type="button" class="chip-btn ${turnSeconds === n ? "is-on" : ""}" data-turn="${n}">${n} 秒</button>`,
+          ).join("")}
+        </div>
+        <label class="turn-custom">
+          <input id="turn-seconds" type="number" inputmode="numeric" min="${MIN_TURN_SECONDS}" max="${MAX_TURN_SECONDS}" step="1" value="${turnSeconds}" />
+          <span>秒（${MIN_TURN_SECONDS}–${MAX_TURN_SECONDS}）</span>
+        </label>
+        <p class="hint tiny">创建房间或同机试玩时生效。超时跳过该玩家且不换色。</p>
+      </section>
       <div class="mode-grid">
         <section class="card mode-card featured">
           <div class="mode-icon">⚔</div>
           <h2>联机房间</h2>
-          <p class="hint">创建房间后复制链接发给好友，对方打开即可入座。</p>
+          <p class="hint">创建房间后复制链接发给好友，对方打开即可入座。进房后可随时改名。</p>
+          <label class="name-field">
+            <span class="muted small">你的名称</span>
+            <input id="display-name" maxlength="8" placeholder="1～8 个中文、字母或数字" value="${escapeHtml(savedName)}" autocomplete="off" spellcheck="false" />
+          </label>
           <div class="btn-pair">
             <button class="btn btn-primary" data-create="3">创建 3 人房</button>
             <button class="btn btn-primary" data-create="5">创建 5 人房</button>
@@ -261,7 +391,7 @@ function renderPlayShell(): string {
       </a>
       <span class="chip">${mode.kind === "hotseat" ? "同机试玩" : "联机房间"}</span>
     </header>
-    ${mode.kind === "online" && mode.error ? `<p class="error">${mode.error}</p>` : ""}
+    ${mode.kind === "online" && mode.error ? `<p class="error">${escapeHtml(mode.error)}</p>` : ""}
     <div class="layout">
       <div class="board-wrap"><canvas id="board" width="1140" height="1140"></canvas></div>
       <aside class="side">
@@ -312,12 +442,22 @@ function render(): void {
     root.querySelectorAll<HTMLButtonElement>("[data-create]").forEach((btn) => {
       btn.onclick = () => createOnline(Number(btn.dataset.create) as Capacity);
     });
+    const nameInput = root.querySelector<HTMLInputElement>("#display-name");
+    if (nameInput) {
+      nameInput.oninput = () => {
+        const next = sanitizePlayerNameInput(nameInput.value);
+        if (nameInput.value !== next) nameInput.value = next;
+        if (next) rememberName(next);
+        else clearDisplayName(nameStorage());
+      };
+    }
     const input = root.querySelector<HTMLInputElement>("#join-code");
     if (input) {
       input.oninput = () => {
         joinCode = input.value.toUpperCase();
       };
     }
+    bindTurnSetting(root);
     root.querySelector<HTMLButtonElement>("[data-join]")!.onclick = () => {
       const code = (root.querySelector<HTMLInputElement>("#join-code")?.value ?? "").trim();
       if (code) joinOnline(code);
@@ -354,12 +494,58 @@ function render(): void {
 
   bindBoard(match);
   const youId = mode.kind === "hotseat" ? match.currentPlayerId : mode.playerId;
+  const onlineYouId = mode.kind === "online" ? mode.playerId : null;
   const shareUrl =
     mode.kind === "online" && mode.roomId ? roomShareUrl(mode.roomId) : null;
+  const nameInputHadFocus = document.activeElement?.hasAttribute("data-name-input") ?? false;
   renderHud(hud, match, Date.now(), {
     youId,
     roomId: mode.kind === "online" ? mode.roomId : null,
     shareUrl,
+    renamingId: nameEditor?.playerId ?? null,
+    nameDraft: nameEditor?.draft,
+    canRename: (playerId) => onlineYouId == null || playerId === onlineYouId,
+    onEditName: (playerId) => {
+      const player = match.players.find((p) => p.id === playerId);
+      nameEditor = { playerId, draft: player?.name ?? "", wantFocus: true };
+      render();
+    },
+    onNameInput: (value) => {
+      if (!nameEditor) return;
+      const next = sanitizePlayerNameInput(value);
+      nameEditor = { ...nameEditor, draft: next };
+      const live = hud.querySelector<HTMLInputElement>("[data-name-input]");
+      if (live && live.value !== next) live.value = next;
+    },
+    onSubmitName: (playerId, name) => {
+      let parsed: string;
+      try {
+        parsed = parsePlayerName(name);
+      } catch (err) {
+        if (mode.kind === "online") {
+          mode = { ...mode, error: err instanceof Error ? err.message : "名称无效" };
+        }
+        nameEditor = { playerId, draft: sanitizePlayerNameInput(name), wantFocus: true };
+        render();
+        return;
+      }
+      rememberName(parsed);
+      closeNameEditor();
+      if (mode.kind === "hotseat") {
+        try {
+          mode.match = renamePlayer(mode.match, playerId, parsed);
+        } catch {
+          /* seat gone */
+        }
+      } else {
+        session?.send({ type: "rename", name: parsed });
+      }
+      render();
+    },
+    onCancelName: () => {
+      closeNameEditor();
+      render();
+    },
     onCopyLink: () => {
       if (!shareUrl) return;
       hud.querySelector<HTMLInputElement>(".share-url")?.select();
@@ -379,6 +565,7 @@ function render(): void {
         ? (ready) => session?.send({ type: "ready", ready })
         : undefined,
     onQuit: (playerId) => {
+      closeNameEditor();
       if (mode.kind === "hotseat") {
         mode.match = quitMatch(mode.match, playerId);
         render();
@@ -394,6 +581,12 @@ function render(): void {
       }
     },
   });
+  const nameField = hud.querySelector<HTMLInputElement>("[data-name-input]");
+  if (nameField && (nameInputHadFocus || nameEditor?.wantFocus)) {
+    nameField.focus();
+    nameField.setSelectionRange(nameField.value.length, nameField.value.length);
+    if (nameEditor) nameEditor.wantFocus = false;
+  }
 
   if (mode.kind === "hotseat") {
     const details = document.querySelector<HTMLDetailsElement>("details.debug");
@@ -406,7 +599,7 @@ function render(): void {
     const box = document.querySelector("#debug-quit");
     if (box) {
       box.innerHTML = match.players
-        .map((p) => `<button class="btn btn-ghost btn-sm" data-qid="${p.id}" style="--c:${p.seatColor}"><span class="dot"></span>${p.name}退出</button>`)
+        .map((p) => `<button class="btn btn-ghost btn-sm" data-qid="${escapeHtml(p.id)}" style="--c:${p.seatColor}"><span class="dot"></span>${escapeHtml(p.name)}退出</button>`)
         .join("");
       box.querySelectorAll<HTMLButtonElement>("[data-qid]").forEach((btn) => {
         btn.onclick = () => {
