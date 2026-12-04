@@ -55,7 +55,7 @@ npm start
 
 同一个座位在另一页面恢复时，新页面接管座位，旧页面收到 WebSocket 关闭码 `4001` 并停止自动重连。
 
-不要只放行 `https://www.bilibili.com`。网页版要加 `https://gomoku.jopatk.top`。Toy 正式页常见 Origin 是 `https://www.bilibili.com`，预览页可能是其它 `*.bilibili.com` / `*.hdslb.com` 宿主。默认后缀用于兼容这些容器；部署后若日志出现 `ws_origin_reject`，把实际 Origin 补进 `GOMOKU_ALLOWED_ORIGINS`。本地 `npm run dev` 默认放行本机 Origin。
+生产模板已列出 `https://gomoku.jopatk.top` 和 B 站所需的精确 Origin。本项目的 Toy 预览外层在 `www.bilibili.com`，实际运行游戏并发起 WebSocket 握手的 iframe 来自 `https://www.bilibilitoy.com`。遇到 `ws_origin_reject` 时，根据握手或服务端日志核对实际 Origin，并补进 `GOMOKU_ALLOWED_ORIGINS`。本地 `npm run dev` 默认放行本机 Origin。
 
 ### 断线重连（默认 20 秒）
 
