@@ -9,15 +9,16 @@ import {
 
 describe("房间分享链接", () => {
   it("从 hash 解析房间号", () => {
-    expect(roomIdFromHash("#/r/Ab12Cd")).toBe("AB12CD");
-    expect(roomIdFromHash("/r/xyz")).toBe("XYZ");
+    expect(roomIdFromHash("#/r/Ab23Cd")).toBe("AB23CD");
+    expect(roomIdFromHash("/r/xyz")).toBeNull();
     expect(roomIdFromHash("#/online")).toBeNull();
     expect(roomIdFromHash("#/")).toBeNull();
   });
 
   it("从 query 解析房间号，兼容微信等丢掉 hash 的分享", () => {
-    expect(roomIdFromSearch("?r=Ab12Cd")).toBe("AB12CD");
-    expect(roomIdFromSearch("r=xyz&from_spmid=toy")).toBe("XYZ");
+    expect(roomIdFromSearch("?r=Ab23Cd")).toBe("AB23CD");
+    expect(roomIdFromSearch("r=xyz&from_spmid=toy")).toBeNull();
+    expect(roomIdFromSearch("?r=invalid&room=d5ltck")).toBe("D5LTCK");
     expect(roomIdFromSearch("?room=d5ltck")).toBe("D5LTCK");
     expect(roomIdFromSearch("?from_spmid=toy.toy-detail..0")).toBeNull();
     expect(roomIdFromSearch("")).toBeNull();
@@ -44,8 +45,8 @@ describe("房间分享链接", () => {
   });
 
   it("Toy 内不复制 iframe 地址，改成站点正式地址，避免外壳丢掉房间号", () => {
-    expect(roomShareUrl("room01", "https://www.bilibili.com/toy/gomoku/index.html")).toBe(
-      "https://gomoku.jopatk.top/?r=ROOM01#/r/ROOM01",
+    expect(roomShareUrl("rppm23", "https://www.bilibili.com/toy/gomoku/index.html")).toBe(
+      "https://gomoku.jopatk.top/?r=RPPM23#/r/RPPM23",
     );
     expect(
       roomShareUrl("abc234", "https://www.bilibilitoy.com/bfs/static/toy/gomoku/index.html?from_spmid=x#/"),

@@ -30,6 +30,8 @@ export function renderHud(
     presence?: SeatPresence[];
     renamingId?: string | null;
     nameDraft?: string;
+    nameError?: string;
+    namePending?: boolean;
     onCopyLink?: () => void;
     onQuit?: (playerId: string) => void;
     onStart?: () => void;
@@ -138,8 +140,8 @@ export function renderHud(
             <span class="seat-name-wrap">
               ${
                 isRenaming
-                  ? `<input class="seat-name-input" data-name-input maxlength="8" value="${escapeHtml(draft)}" autocomplete="off" spellcheck="false" />
-                     <button type="button" class="btn btn-ghost btn-sm" data-act="name-save">确定</button>`
+                  ? `<input class="seat-name-input" data-name-input maxlength="8" value="${escapeHtml(draft)}" autocomplete="off" spellcheck="false" aria-label="展示名" ${options.namePending ? "disabled" : ""} />
+                     <button type="button" class="btn btn-ghost btn-sm" data-act="name-save" ${options.namePending ? "disabled" : ""}>确定</button>`
                   : `<span class="seat-name">${escapeHtml(p.name)}</span>
                      ${canRename ? `<button type="button" class="btn btn-ghost btn-sm seat-rename" data-act="name-edit" data-pid="${escapeHtml(p.id)}">改名</button>` : ""}`
               }
@@ -153,6 +155,7 @@ export function renderHud(
               ${finished && isReady ? `<span class="tag tag-ready">已准备</span>` : ""}
             </span>
             <span class="seat-index">${i + 1}</span>
+            ${isRenaming && options.nameError ? `<small class="seat-name-error" role="alert">${escapeHtml(options.nameError)}</small>` : ""}
           </li>`;
           })
           .join("")}
@@ -199,8 +202,11 @@ export function renderHud(
     if (options.renamingId) options.onSubmitName?.(options.renamingId, live);
   });
   const nameInput = root.querySelector<HTMLInputElement>("[data-name-input]");
-  nameInput?.addEventListener("input", () => options.onNameInput?.(nameInput.value));
+  nameInput?.addEventListener("input", (ev) => {
+    if (!(ev as InputEvent).isComposing) options.onNameInput?.(nameInput.value);
+  });
   nameInput?.addEventListener("keydown", (ev) => {
+    if (ev.isComposing || ev.keyCode === 229) return;
     if (ev.key === "Enter") {
       ev.preventDefault();
       if (options.renamingId) options.onSubmitName?.(options.renamingId, nameInput.value);

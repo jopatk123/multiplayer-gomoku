@@ -780,9 +780,19 @@ canvas {
 
 .seat-name-input {
   width: 8.5em;
+  min-width: 0;
   padding: 4px 8px;
   font-size: 0.9rem;
   border-radius: 8px;
+}
+
+.seat-name-error {
+  flex-basis: 100%;
+  color: #ffb5a7;
+}
+
+.seat:has(.seat-name-error) {
+  flex-wrap: wrap;
 }
 
 .seat-rename {

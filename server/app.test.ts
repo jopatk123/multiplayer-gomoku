@@ -1,5 +1,6 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
+import { connectRoom, type OnlineStatePayload } from "../src/net/client.ts";
 import { createGomokuServer, type GomokuServer } from "./app.ts";
 import type { ServerMessage } from "../src/protocol.ts";
 
@@ -111,6 +112,46 @@ describe("联机服务", () => {
     const err = await request(b, bInbox, { type: "create", capacity: 3, turnSeconds: 0 }, (m) => m.type === "error");
     expect(err.type).toBe("error");
     if (err.type === "error") expect(err.message).toMatch(/每手限时/);
+  });
+
+  it("邀请链接的旧会话过期时，客户端可以重新加入并补上空座位", async () => {
+    const started = await listenServer();
+    server = started.server;
+    const a = await openWs(started.port);
+    const aInbox = collect(a);
+    const created = await request(a, aInbox, { type: "create", capacity: 3 });
+    if (created.type !== "state") throw new Error(created.message);
+
+    const b = await openWs(started.port);
+    const bInbox = collect(b);
+    const joined = await request(b, bInbox, { type: "join", roomId: created.roomId });
+    expect(joined.type).toBe("state");
+    a.send(JSON.stringify({ type: "quit" }));
+    await bInbox.next((m) => m.type === "state" && m.match.players.length === 1);
+
+    const states: OnlineStatePayload[] = [];
+    const errors: string[] = [];
+    const session = connectRoom(
+      `ws://127.0.0.1:${started.port}/ws`,
+      (state) => states.push(state),
+      (error) => errors.push(error),
+      {
+        initialSessionToken: created.sessionToken,
+        joinOnExpiredResume: { type: "join", roomId: created.roomId, name: "棋友" },
+      },
+    );
+    try {
+      await vi.waitFor(() => expect(states).toHaveLength(1));
+      expect(errors).toEqual([]);
+      const rejoined = states[0]!;
+      expect(rejoined.playerId).not.toBe(created.playerId);
+      expect(rejoined.match.players.map((player) => player.name)).toEqual(["赤", "棋友"]);
+      expect(new Set(rejoined.match.players.map((player) => player.seatColor)).size).toBe(2);
+    } finally {
+      session.close();
+      a.close();
+      b.close();
+    }
   });
 
   it("校验消息并把座位绑到连接，不接受客户端冒充他人落子", async () => {

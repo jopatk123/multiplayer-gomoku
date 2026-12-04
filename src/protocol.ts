@@ -9,6 +9,7 @@ import {
 
 export const ROOM_ID_RE = /^[A-HJ-NP-Z2-9]{6}$/;
 export const SESSION_TOKEN_RE = /^[a-f0-9]{64}$/;
+export const EXPIRED_SESSION_MESSAGE = "会话无效或已过期";
 export const MAX_CLIENT_MESSAGE_BYTES = 4096;
 export const MAX_PLAYER_NAME_LENGTH = 8;
 export const PLAYER_NAME_CHAR_RE = /[\u4e00-\u9fffA-Za-z0-9]/;

@@ -36,9 +36,17 @@ export function readSeatSession(storage: StorageLike | null | undefined): SeatSe
 }
 
 export function writeSeatSession(storage: StorageLike | null | undefined, session: SeatSession): void {
-  storage?.setItem(SEAT_SESSION_KEY, JSON.stringify(session));
+  try {
+    storage?.setItem(SEAT_SESSION_KEY, JSON.stringify(session));
+  } catch {
+    /* The live connection can still use its in-memory token. */
+  }
 }
 
 export function clearSeatSession(storage: StorageLike | null | undefined): void {
-  storage?.removeItem(SEAT_SESSION_KEY);
+  try {
+    storage?.removeItem(SEAT_SESSION_KEY);
+  } catch {
+    /* Storage may be blocked in an embedded browser. */
+  }
 }

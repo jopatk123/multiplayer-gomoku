@@ -20,6 +20,7 @@ import { clearDisplayName, readDisplayName, writeDisplayName } from "./net/displ
 import { clearSeatSession, readSeatSession, writeSeatSession } from "./net/session.ts";
 import {
   copyText,
+  normalizeRoomId,
   roomIdFromHash,
   roomIdFromParentFrame,
   roomIdFromSearch,
@@ -30,6 +31,7 @@ import {
   asTurnSeconds,
   parsePlayerName,
   sanitizePlayerNameInput,
+  type ClientMessage,
   type SeatPresence,
 } from "./protocol.ts";
 import { drawBoard, intersectionFromEvent } from "./ui/board.ts";
@@ -56,36 +58,30 @@ let mode: Mode = { kind: "home" };
 let session: OnlineSession | null = null;
 let hover: { x: number; y: number } | null = null;
 let joinCode = "";
+let joinError = "";
 let debugOpen = false;
 const TURN_SECONDS_KEY = "gomoku.turnSeconds.v1";
 const TURN_PRESETS = [3, 5, 10, 15, 30] as const;
 let turnSeconds = loadTurnSeconds();
+let displayName = readDisplayName(nameStorage()) ?? "";
 
-let nameEditor: { playerId: string; draft: string; wantFocus: boolean } | null = null;
+let nameEditor: { playerId: string; draft: string; wantFocus: boolean; submitted?: string; error?: string } | null = null;
+let composingName = false;
+let nameRenderDeferred = false;
 
-function setHash(hash: string): void {
-  if (location.hash !== hash) location.hash = hash;
-}
-
-function writeRoomQuery(roomId: string | null): void {
+function setRoute(hash: string, roomId: string | null = null, replace = false): void {
   const url = new URL(location.href);
-  const current = url.searchParams.get("r");
-  if (roomId) {
-    const id = roomId.toUpperCase();
-    if (current === id) return;
-    url.searchParams.set("r", id);
-  } else if (!url.searchParams.has("r") && !url.searchParams.has("room")) {
-    return;
-  } else {
-    url.searchParams.delete("r");
-    url.searchParams.delete("room");
-  }
-  history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+  url.searchParams.delete("room");
+  if (roomId) url.searchParams.set("r", roomId);
+  else url.searchParams.delete("r");
+  url.hash = hash;
+  if (url.href === location.href) return;
+  if (replace) history.replaceState(null, "", url);
+  else history.pushState(null, "", url);
 }
 
-function syncRoomHash(roomId: string): void {
-  writeRoomQuery(roomId);
-  setHash(`#/r/${roomId}`);
+function syncRoomHash(roomId: string, replace = false): void {
+  setRoute(`#/r/${roomId}`, roomId, replace);
 }
 
 function storage(): Storage | null {
@@ -104,23 +100,20 @@ function nameStorage(): Storage | null {
   }
 }
 
-function preferredName(): string | undefined {
-  return readDisplayName(nameStorage()) ?? undefined;
-}
-
 function rememberName(name: string): void {
+  displayName = name;
   try {
-    writeDisplayName(nameStorage(), name);
+    if (name) writeDisplayName(nameStorage(), name);
+    else clearDisplayName(nameStorage());
   } catch {
     /* ignore quota / private mode */
   }
 }
 
 function loadTurnSeconds(): number {
-  const raw = nameStorage()?.getItem(TURN_SECONDS_KEY);
-  if (!raw) return DEFAULT_TURN_SECONDS;
   try {
-    return asTurnSeconds(Number(raw));
+    const raw = nameStorage()?.getItem(TURN_SECONDS_KEY);
+    return raw ? asTurnSeconds(Number(raw)) : DEFAULT_TURN_SECONDS;
   } catch {
     return DEFAULT_TURN_SECONDS;
   }
@@ -180,9 +173,11 @@ function bindTurnSetting(rootEl: ParentNode): void {
 
 function closeNameEditor(): void {
   nameEditor = null;
+  composingName = false;
+  nameRenderDeferred = false;
 }
 
-function goHome(): void {
+function goHome(replace = false): void {
   if (mode.kind === "online" && (mode.playerId || mode.roomId)) {
     session?.send({ type: "quit" });
   }
@@ -191,12 +186,12 @@ function goHome(): void {
   clearSeatSession(storage());
   closeNameEditor();
   mode = { kind: "home" };
-  writeRoomQuery(null);
-  setHash("#/");
+  joinError = "";
+  setRoute("#/", null, replace);
   render();
 }
 
-function startHotseat(capacity: Capacity): void {
+function startHotseat(capacity: Capacity, replace = false): void {
   session?.close();
   session = null;
   let match = createLobby(capacity, currentTurnSeconds() * 1000);
@@ -206,7 +201,7 @@ function startHotseat(capacity: Capacity): void {
   match = startMatch(match, Date.now(), Math.random);
   closeNameEditor();
   mode = { kind: "hotseat", capacity, match };
-  setHash(`#/hotseat/${capacity}`);
+  setRoute(`#/hotseat/${capacity}`, null, replace);
   render();
 }
 
@@ -221,10 +216,13 @@ function emptyOnline(error = ""): Extract<Mode, { kind: "online" }> {
   };
 }
 
-function ensureOnline(initialSessionToken?: string | null): void {
+function ensureOnline(
+  initialSessionToken?: string | null,
+  joinOnExpiredResume?: Extract<ClientMessage, { type: "join" }>,
+): void {
   const url = resolveWsUrl();
   if (!url) {
-    mode = emptyOnline("未配置联机地址。请设置 VITE_WS_URL，例如 ws://127.0.0.1:18765。");
+    if (mode.kind === "online") mode.error = "未配置联机地址。请设置 VITE_WS_URL，例如 ws://127.0.0.1:18765。";
     render();
     return;
   }
@@ -232,6 +230,11 @@ function ensureOnline(initialSessionToken?: string | null): void {
   session = connectRoom(
     url,
     (payload) => {
+      if (nameEditor?.submitted &&
+          payload.match.players.some((p) => p.id === payload.playerId && p.name === nameEditor?.submitted)) {
+        rememberName(nameEditor.submitted);
+        closeNameEditor();
+      }
       writeSeatSession(storage(), {
         roomId: payload.roomId,
         playerId: payload.playerId,
@@ -249,6 +252,13 @@ function ensureOnline(initialSessionToken?: string | null): void {
       render();
     },
     (message) => {
+      if (nameEditor?.submitted) {
+        nameEditor.submitted = undefined;
+        nameEditor.error = message;
+        nameEditor.wantFocus = true;
+        render();
+        return;
+      }
       if (mode.kind === "online") {
         mode = { ...mode, error: message };
       } else {
@@ -256,7 +266,7 @@ function ensureOnline(initialSessionToken?: string | null): void {
       }
       render();
     },
-    { initialSessionToken },
+    { initialSessionToken, joinOnExpiredResume },
   );
 }
 
@@ -265,27 +275,21 @@ function createOnline(capacity: Capacity): void {
   closeNameEditor();
   mode = emptyOnline();
   ensureOnline();
-  const name = preferredName();
-  const turn = currentTurnSeconds();
-  session?.send(name ? { type: "create", capacity, turnSeconds: turn, name } : { type: "create", capacity, turnSeconds: turn });
+  session?.send({ type: "create", capacity, turnSeconds: currentTurnSeconds(), name: displayName || undefined });
   render();
 }
 
-function joinOnline(roomId: string): void {
-  const id = roomId.trim().toUpperCase();
-  if (!id) return;
-  if (mode.kind === "online" && mode.roomId === id && session) return;
+function joinOnline(id: string, replace = false): void {
+  if (mode.kind === "online" && mode.roomId === id) return;
   const stored = readSeatSession(storage());
   const resume = stored?.roomId === id ? stored.sessionToken : null;
   if (!resume) clearSeatSession(storage());
   closeNameEditor();
   mode = { ...emptyOnline(), roomId: id };
-  syncRoomHash(id);
-  ensureOnline(resume);
-  if (!resume) {
-    const name = preferredName();
-    session?.send(name ? { type: "join", roomId: id, name } : { type: "join", roomId: id });
-  }
+  syncRoomHash(id, replace);
+  const join = { type: "join", roomId: id, name: displayName || undefined } as const;
+  ensureOnline(resume, resume ? join : undefined);
+  if (!resume) session?.send(join);
   render();
 }
 
@@ -319,7 +323,6 @@ function place(x: number, y: number): void {
 
 function renderHome(): string {
   const ws = resolveWsUrl();
-  const savedName = preferredName() ?? "";
   return `
     <main class="home">
       <header class="hero">
@@ -350,7 +353,7 @@ function renderHome(): string {
           <p class="hint">创建房间后复制链接发给好友，对方打开即可入座。进房后可随时改名。</p>
           <label class="name-field">
             <span class="muted small">你的名称</span>
-            <input id="display-name" maxlength="8" placeholder="1～8 个中文、字母或数字" value="${escapeHtml(savedName)}" autocomplete="off" spellcheck="false" />
+            <input id="display-name" maxlength="8" placeholder="1～8 个中文、字母或数字" value="${escapeHtml(displayName)}" autocomplete="off" spellcheck="false" />
           </label>
           <div class="btn-pair">
             <button class="btn btn-primary" data-create="3">创建 3 人房</button>
@@ -358,9 +361,10 @@ function renderHome(): string {
           </div>
           <div class="divider"><span>或输入房间号</span></div>
           <div class="join">
-            <input id="join-code" maxlength="8" placeholder="例如 AB12" value="${joinCode}" autocomplete="off" />
+            <input id="join-code" maxlength="6" placeholder="例如 AB23CD" value="${escapeHtml(joinCode)}" autocomplete="off" />
             <button class="btn btn-ghost" data-join>加入</button>
           </div>
+          ${joinError ? `<p class="error" role="alert">${escapeHtml(joinError)}</p>` : ""}
           <p class="hint tiny">服务地址：<code>${ws ?? "未配置"}</code></p>
         </section>
         <section class="card mode-card">
@@ -430,6 +434,11 @@ function bindBoard(match: MatchState): void {
 }
 
 function render(): void {
+  if (composingName) {
+    nameRenderDeferred = true;
+    return;
+  }
+  nameRenderDeferred = false;
   if (mode.kind === "hotseat") {
     mode.match = tick(mode.match, Date.now());
   }
@@ -444,11 +453,14 @@ function render(): void {
     });
     const nameInput = root.querySelector<HTMLInputElement>("#display-name");
     if (nameInput) {
-      nameInput.oninput = () => {
+      const saveNameInput = () => {
         const next = sanitizePlayerNameInput(nameInput.value);
         if (nameInput.value !== next) nameInput.value = next;
-        if (next) rememberName(next);
-        else clearDisplayName(nameStorage());
+        rememberName(next);
+      };
+      nameInput.addEventListener("compositionend", saveNameInput);
+      nameInput.oninput = (ev) => {
+        if (!(ev as InputEvent).isComposing) saveNameInput();
       };
     }
     const input = root.querySelector<HTMLInputElement>("#join-code");
@@ -458,29 +470,48 @@ function render(): void {
       };
     }
     bindTurnSetting(root);
-    root.querySelector<HTMLButtonElement>("[data-join]")!.onclick = () => {
-      const code = (root.querySelector<HTMLInputElement>("#join-code")?.value ?? "").trim();
-      if (code) joinOnline(code);
+    const join = () => {
+      const code = normalizeRoomId(input?.value ?? "");
+      if (code) {
+        joinError = "";
+        joinOnline(code);
+        return;
+      }
+      joinError = "请输入有效的 6 位房间号";
+      render();
+      root.querySelector<HTMLInputElement>("#join-code")?.focus();
     };
+    root.querySelector<HTMLButtonElement>("[data-join]")!.onclick = join;
+    input?.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" && !ev.isComposing) join();
+    });
     return;
   }
 
+  const focusedName = document.activeElement instanceof HTMLInputElement &&
+    document.activeElement.hasAttribute("data-name-input") ? document.activeElement : null;
+  const selection = focusedName ? [focusedName.selectionStart, focusedName.selectionEnd] as const : null;
   root.innerHTML = renderPlayShell();
+  root.querySelector(".brand")?.addEventListener("click", (ev) => {
+    ev.preventDefault();
+    goHome();
+  });
   const match = currentMatch();
   const hud = document.querySelector<HTMLElement>("#hud");
   if (!hud) return;
 
   if (!match) {
     const pendingId = mode.kind === "online" ? mode.roomId : null;
+    const failed = mode.kind === "online" && Boolean(mode.error);
     const pendingShare = pendingId ? roomShareUrl(pendingId) : "";
     hud.innerHTML = `
       <section class="card">
-        <div class="loading"><span class="spinner"></span>${pendingId ? `正在进入房间 ${pendingId}…` : "正在连接房间…"}</div>
-        ${pendingShare ? `<div class="share"><input class="share-url" readonly value="${pendingShare.replaceAll('"', "&quot;")}" /><button type="button" class="btn btn-ghost" data-act="copy">复制链接</button></div>` : ""}
+        ${failed ? "" : `<div class="loading"><span class="spinner"></span>${pendingId ? `正在进入房间 ${escapeHtml(pendingId)}…` : "正在连接房间…"}</div>`}
+        ${pendingShare ? `<div class="share"><input class="share-url" readonly value="${escapeHtml(pendingShare)}" /><button type="button" class="btn btn-ghost" data-act="copy">复制链接</button></div>` : ""}
       </section>
       <div class="actions"><button class="btn btn-ghost" data-act="home">返回首页</button></div>
     `;
-    hud.querySelector('[data-act="home"]')?.addEventListener("click", goHome);
+    hud.querySelector('[data-act="home"]')?.addEventListener("click", () => goHome());
     hud.querySelector('[data-act="copy"]')?.addEventListener("click", () => {
       if (!pendingShare) return;
       hud.querySelector<HTMLInputElement>(".share-url")?.select();
@@ -497,13 +528,14 @@ function render(): void {
   const onlineYouId = mode.kind === "online" ? mode.playerId : null;
   const shareUrl =
     mode.kind === "online" && mode.roomId ? roomShareUrl(mode.roomId) : null;
-  const nameInputHadFocus = document.activeElement?.hasAttribute("data-name-input") ?? false;
   renderHud(hud, match, Date.now(), {
     youId,
     roomId: mode.kind === "online" ? mode.roomId : null,
     shareUrl,
     renamingId: nameEditor?.playerId ?? null,
     nameDraft: nameEditor?.draft,
+    nameError: nameEditor?.error,
+    namePending: nameEditor?.submitted != null,
     canRename: (playerId) => onlineYouId == null || playerId === onlineYouId,
     onEditName: (playerId) => {
       const player = match.players.find((p) => p.id === playerId);
@@ -518,26 +550,22 @@ function render(): void {
       if (live && live.value !== next) live.value = next;
     },
     onSubmitName: (playerId, name) => {
+      if (!nameEditor || nameEditor.submitted || composingName) return;
       let parsed: string;
       try {
         parsed = parsePlayerName(name);
       } catch (err) {
-        if (mode.kind === "online") {
-          mode = { ...mode, error: err instanceof Error ? err.message : "名称无效" };
-        }
-        nameEditor = { playerId, draft: sanitizePlayerNameInput(name), wantFocus: true };
+        nameEditor.error = err instanceof Error ? err.message : "名称无效";
+        nameEditor.wantFocus = true;
         render();
         return;
       }
-      rememberName(parsed);
-      closeNameEditor();
       if (mode.kind === "hotseat") {
-        try {
-          mode.match = renamePlayer(mode.match, playerId, parsed);
-        } catch {
-          /* seat gone */
-        }
+        mode.match = renamePlayer(mode.match, playerId, parsed);
+        closeNameEditor();
       } else {
+        nameEditor.submitted = parsed;
+        nameEditor.error = undefined;
         session?.send({ type: "rename", name: parsed });
       }
       render();
@@ -554,7 +582,7 @@ function render(): void {
         if (btn) btn.textContent = ok ? "已复制" : "请手动复制";
       });
     },
-    onHome: goHome,
+    onHome: () => goHome(),
     presence: mode.kind === "online" ? mode.presence : undefined,
     onStart:
       mode.kind === "online"
@@ -570,21 +598,22 @@ function render(): void {
         mode.match = quitMatch(mode.match, playerId);
         render();
       } else {
-        session?.send({ type: "quit" });
-        clearSeatSession(storage());
-        session?.close();
-        session = null;
-        mode = { kind: "home" };
-        writeRoomQuery(null);
-        setHash("#/");
-        render();
+        goHome();
       }
     },
   });
   const nameField = hud.querySelector<HTMLInputElement>("[data-name-input]");
-  if (nameField && (nameInputHadFocus || nameEditor?.wantFocus)) {
+  nameField?.addEventListener("compositionstart", () => { composingName = true; });
+  nameField?.addEventListener("compositionend", () => {
+    composingName = false;
+    if (!nameEditor) return;
+    nameEditor.draft = sanitizePlayerNameInput(nameField.value);
+    nameField.value = nameEditor.draft;
+    if (nameRenderDeferred) requestAnimationFrame(() => { if (nameRenderDeferred) render(); });
+  });
+  if (nameField && !nameField.disabled && (focusedName || nameEditor?.wantFocus)) {
     nameField.focus();
-    nameField.setSelectionRange(nameField.value.length, nameField.value.length);
+    nameField.setSelectionRange(selection?.[0] ?? nameField.value.length, selection?.[1] ?? nameField.value.length);
     if (nameEditor) nameEditor.wantFocus = false;
   }
 
@@ -612,25 +641,22 @@ function render(): void {
   }
 }
 
-function incomingRoomId(): string | null {
-  return roomIdFromSearch(location.search) ?? roomIdFromHash(location.hash) ?? roomIdFromParentFrame();
-}
-
-function applyHash(): void {
-  const roomId = roomIdFromHash(location.hash);
+function applyRoute(initial = false): void {
+  const roomId = roomIdFromSearch(location.search) ?? roomIdFromHash(location.hash) ??
+    (initial ? roomIdFromParentFrame() : null);
   if (roomId) {
-    joinOnline(roomId);
+    joinOnline(roomId, true);
     return;
   }
   const hash = location.hash.replace(/^#/, "") || "/";
   const hotseat = hash.match(/^\/hotseat\/(3|5)$/);
-  if (hotseat && mode.kind !== "hotseat") {
-    startHotseat(Number(hotseat[1]) as Capacity);
+  if (hotseat) {
+    const capacity = Number(hotseat[1]) as Capacity;
+    if (mode.kind !== "hotseat" || mode.capacity !== capacity) startHotseat(capacity, true);
     return;
   }
-  if ((hash === "/" || hash === "") && mode.kind !== "home") {
-    goHome();
-  }
+  if (mode.kind !== "home") goHome(true);
+  else if (initial) render();
 }
 
 function pulse(): void {
@@ -665,14 +691,8 @@ function remainingClock(match: MatchState): number {
   return remainingMs(match, Date.now());
 }
 
-window.addEventListener("hashchange", applyHash);
+window.addEventListener("hashchange", () => applyRoute());
+window.addEventListener("popstate", () => applyRoute());
 setInterval(pulse, 100);
 
-const bootRoomId = incomingRoomId();
-if (bootRoomId) {
-  joinOnline(bootRoomId);
-} else if (/\/hotseat\/(3|5)$/.test(location.hash.replace(/^#/, ""))) {
-  applyHash();
-} else {
-  render();
-}
+applyRoute(true);

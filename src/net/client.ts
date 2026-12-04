@@ -1,4 +1,4 @@
-import type { ClientMessage, ServerMessage } from "../protocol.ts";
+import { EXPIRED_SESSION_MESSAGE, type ClientMessage, type ServerMessage } from "../protocol.ts";
 import type { MatchState } from "../engine/types.ts";
 import type { SeatPresence } from "../protocol.ts";
 
@@ -21,7 +21,10 @@ export function connectRoom(
   url: string,
   onState: (payload: OnlineStatePayload) => void,
   onError: (message: string) => void,
-  options: { initialSessionToken?: string | null } = {},
+  options: {
+    initialSessionToken?: string | null;
+    joinOnExpiredResume?: Extract<ClientMessage, { type: "join" }>;
+  } = {},
 ): OnlineSession {
   const queue: ClientMessage[] = [];
   let ws: WebSocket | null = null;
@@ -30,6 +33,7 @@ export function connectRoom(
   let sessionToken = options.initialSessionToken ?? null;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   let attempts = 0;
+  let joinOnExpiredResume = options.joinOnExpiredResume;
 
   function clearTimer(): void {
     if (reconnectTimer) {
@@ -40,6 +44,7 @@ export function connectRoom(
 
   function attach(socket: WebSocket): void {
     socket.addEventListener("open", () => {
+      if (ws !== socket) return;
       opened = true;
       attempts = 0;
       if (sessionToken) {
@@ -50,6 +55,7 @@ export function connectRoom(
     });
 
     socket.addEventListener("message", (ev) => {
+      if (ws !== socket) return;
       let data: ServerMessage;
       try {
         data = JSON.parse(String(ev.data)) as ServerMessage;
@@ -58,10 +64,19 @@ export function connectRoom(
         return;
       }
       if (data.type === "error") {
+        if (data.message === EXPIRED_SESSION_MESSAGE) {
+          sessionToken = null;
+          if (joinOnExpiredResume) {
+            socket.send(JSON.stringify(joinOnExpiredResume));
+            joinOnExpiredResume = undefined;
+            return;
+          }
+        }
         onError(data.message);
         return;
       }
       if (data.type === "state") {
+        joinOnExpiredResume = undefined;
         sessionToken = data.sessionToken;
         onState({
           roomId: data.roomId,
@@ -76,10 +91,11 @@ export function connectRoom(
     });
 
     socket.addEventListener("error", () => {
-      if (!opened) onError("无法连接联机服务");
+      if (ws === socket && !opened) onError("无法连接联机服务");
     });
 
     socket.addEventListener("close", () => {
+      if (ws !== socket) return;
       opened = false;
       ws = null;
       if (closedByClient) return;

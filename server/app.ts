@@ -11,6 +11,7 @@ import {
   quitMatch,
   remainingMs,
   renamePlayer,
+  SEAT_PALETTE,
   setReady,
   startMatch,
   tick,
@@ -18,6 +19,7 @@ import {
   type MatchState,
 } from "../src/engine/index.ts";
 import {
+  EXPIRED_SESSION_MESSAGE,
   parseClientMessage,
   type SeatPresence,
   type ServerMessage,
@@ -243,7 +245,10 @@ export function createGomokuServer(overrides: Partial<GomokuConfig> = {}): Gomok
         if (!room) throw new Error("房间不存在");
         const playerId = randomUUID();
         const token = sessionToken();
-        const seatIndex = room.match.players.length;
+        const seatIndex = SEAT_PALETTE.findIndex(({ seatColor }) =>
+          room.match.players.every((player) => player.seatColor !== seatColor),
+        );
+        if (seatIndex === -1) throw new Error("房间已满");
         room.match = addPlayer(room.match, makeSeatPlayer(seatIndex, playerId, msg.name));
         const seat: Seat = { playerId, sessionToken: token, ws, disconnectedAt: null, lastRenameAt: null };
         bindSocket(ws, data, room, seat);
@@ -253,11 +258,11 @@ export function createGomokuServer(overrides: Partial<GomokuConfig> = {}): Gomok
 
       if (msg.type === "resume") {
         const found = tokens.get(msg.sessionToken);
-        if (!found) throw new Error("会话无效或已过期");
+        if (!found) throw new Error(EXPIRED_SESSION_MESSAGE);
         const room = rooms.get(found.roomId);
         const seat = room?.seats.get(found.playerId);
         if (!room || !seat || seat.sessionToken !== msg.sessionToken) {
-          throw new Error("会话无效或已过期");
+          throw new Error(EXPIRED_SESSION_MESSAGE);
         }
         if (data.roomId && data.roomId !== room.id) throw new Error("已在房间中");
         if (seat.ws && seat.ws !== ws) {
@@ -289,12 +294,12 @@ export function createGomokuServer(overrides: Partial<GomokuConfig> = {}): Gomok
 
       if (msg.type === "rename") {
         const now = config.now();
-        if (seat.lastRenameAt != null && now - seat.lastRenameAt < RENAME_COOLDOWN_MS) {
-          throw new Error("改名过于频繁");
-        }
         const current = room.match.players.find((p) => p.id === data.playerId);
         if (!current) throw new Error("玩家不在本局中");
         if (current.name !== msg.name) {
+          if (seat.lastRenameAt != null && now - seat.lastRenameAt < RENAME_COOLDOWN_MS) {
+            throw new Error("改名过于频繁");
+          }
           room.match = renamePlayer(room.match, data.playerId, msg.name);
           seat.lastRenameAt = now;
         }

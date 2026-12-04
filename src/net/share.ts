@@ -1,6 +1,12 @@
+import { ROOM_ID_RE } from "../protocol.ts";
+
 const DEFAULT_PUBLIC_ORIGIN = "https://gomoku.jopatk.top";
 const EMBEDDED_HOST_RE = /(^|\.)(bilibili\.com|bilibilitoy\.com|hdslb\.com)$/i;
-const ROOM_CODE_RE = /^[A-Za-z0-9]+$/;
+
+export function normalizeRoomId(raw: string): string | null {
+  const id = raw.trim().toUpperCase();
+  return ROOM_ID_RE.test(id) ? id : null;
+}
 
 function canonicalOrigin(): string {
   const injected = import.meta.env.VITE_PUBLIC_URL?.trim();
@@ -14,15 +20,14 @@ export function isEmbeddedHost(hostname: string): boolean {
 export function roomIdFromHash(hash: string): string | null {
   const path = hash.replace(/^#/, "") || "/";
   const match = path.match(/^\/r\/([A-Za-z0-9]+)$/i);
-  return match?.[1] ? match[1].toUpperCase() : null;
+  return match?.[1] ? normalizeRoomId(match[1]) : null;
 }
 
 export function roomIdFromSearch(search: string): string | null {
   const raw = search.startsWith("?") ? search.slice(1) : search;
   if (!raw) return null;
   const params = new URLSearchParams(raw);
-  const value = (params.get("r") ?? params.get("room") ?? "").trim().toUpperCase();
-  return ROOM_CODE_RE.test(value) ? value : null;
+  return normalizeRoomId(params.get("r") ?? "") ?? normalizeRoomId(params.get("room") ?? "");
 }
 
 export function roomIdFromHref(href: string): string | null {
